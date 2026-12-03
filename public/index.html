@@ -1,11 +1,82 @@
 <!DOCTYPE html>
 <html lang="en">
-    <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>OCR Extraction</title>
-    </head>
-    <body>
-        <h1>OCR Extraction</h1>
-    </body>
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Insurance PDF OCR PoC</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            max-width: 900px;
+            margin: 2rem auto;
+            padding: 0 1rem;
+        }
+
+        .controls {
+            display: flex;
+            gap: 1rem;
+            align-items: center;
+            margin-bottom: 1.5rem;
+        }
+
+        #status {
+            padding: 0.75rem;
+            background: #f4f4f4;
+            border-radius: 6px;
+            margin-bottom: 1rem;
+        }
+    </style>
+</head>
+
+<body>
+    <h2>Insurance PDF OCR Viability Test</h2>
+
+    <form id="uploadForm" class="controls">
+        <input type="file" id="pdfFile" accept="application/pdf" required />
+        <label>
+            Max pages:
+            <input type="number" id="maxPages" value="5" min="1" max="100" style="width: 60px" />
+        </label>
+        <button type="submit">Upload</button>
+    </form>
+
+    <div id="status">Select a PDF to begin.</div>
+    <div id="results"></div>
+
+    <script>
+        const form = document.getElementById('uploadForm');
+        const statusEl = document.getElementById('status');
+
+        async function uploadPdf(file, maxPages) {
+            const formData = new FormData();
+            formData.append('pdf', file);
+
+            const response = await fetch(`/upload?maxPages=${maxPages}`, {
+                method: 'POST',
+                body: formData
+            });
+
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Upload failed');
+            return data;
+        }
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const file = document.getElementById('pdfFile').files[0];
+            const maxPages = document.getElementById('maxPages').value;
+
+            statusEl.textContent = 'Uploading...';
+
+            try {
+                const data = await uploadPdf(file, maxPages);
+                statusEl.textContent = `${data.message}: ${data.fileName} (${data.sizeKB} KB) | Max pages: ${data.maxPages}`;
+            } catch (err) {
+                statusEl.textContent = `Error: ${err.message}`;
+            }
+        });
+    </script>
+</body>
+
 </html>
