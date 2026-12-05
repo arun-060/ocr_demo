@@ -3,13 +3,9 @@ const path = require("path");
 const fs = require("fs/promises");
 const multer = require("multer");
 const { AxioDB } = require("axiodb");
-const pdfExtract = require("pdf.js-extract").then(
-  (PDFExtract) => new PDFExtract()
-);
-const sharp = require('sharp');
-const { execFile, exec } = require('child_process');
-const {promisify } = require('util');
-
+const sharp = require("sharp");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
 
 const app = express();
 const MIN_DIGITAL_CHARS = 50;
@@ -18,6 +14,7 @@ const TEMP_DIR = path.join(__dirname, "temp");
 const execFileAsync = promisify(execFile);
 
 let policies = null;
+let pdfExtract = null;
 
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -25,33 +22,20 @@ async function ensureTempDir() {
   await fs.mkdir(TEMP_DIR, { recursive: true });
 }
 
-async function rasterizePage(pdfPath, pageNumber, outputPrefix) {
-    await execFileAsync('pdftoppm', [
-        '-png',
-        '-r', '300',
-        '-f', String(pageNumber),
-        '-l', String(pageNumber),
-        '-singlefile', 
-        pdfPath,
-        outputPrefix
-    ]);
-    return `${outputPrefix}.png`;
-}
-
-async function runTesssaractOcr(imagePath) {
-    const { stdout } = await execFileAsync(
-        'tessaract',
-        [imagePath, 'stdout', '--psm', '6'],
-        {maxBuffer: 10 * 1024 * 1024}
-    );
-    return stdout.trim();
-}
-
 async function initDatabase() {
   const db = new AxioDB({ HTTP: true, GUI: true });
   const database = await db.createDB("database");
   policies = await database.createCollection("policies");
   console.log("AxioDB ready Dashboard : http://localhost:27018");
+}
+
+async function getPdfExtractor() {
+  if (!pdfExtract) {
+    const mod = await import("pdf.js-extract");
+    const PDFExtract = mod.PDFExtract || mod.default?.PDFExtract || mod.default;
+    pdfExtract = new PDFExtract();
+  }
+  return pdfExtract;
 }
 
 function createUploadMiddleware() {
@@ -73,8 +57,54 @@ async function cleanupFile(filePath) {
   await fs.rm(filePath, { force: true });
 }
 
+async function rasterizePage(pdfPath, pageNumber, outputPrefix) {
+  await execFileAsync("pdftoppm", [
+    "-png",
+    "-r",
+    "300",
+    "-f",
+    String(pageNumber),
+    "-l",
+    String(pageNumber),
+    "-singlefile",
+    pdfPath,
+    outputPrefix,
+  ]);
+  return `${outputPrefix}.png`;
+}
+
+async function preprocessImage(inputPng, outputPng) {
+  await sharp(inputPng).grayscale().normalize().toFile(outputPng);
+  return outputPng;
+}
+
+async function runTesseractOcr(imagePath) {
+  const { stdout } = await execFileAsync(
+    "tesseract",
+    [imagePath, "stdout", "--psm", "6"],
+    { maxBuffer: 10 * 1024 * 1024 }
+  );
+  return stdout.trim();
+}
+
+async function ocrScannedPage(pdfPath, pageNumber, jobId) {
+  const prefix = path.join(TEMP_DIR, `${jobId}-p${pageNumber}`);
+  const rawPng = `${prefix}.png`;
+  const cleanPng = `${prefix}-clean.png`;
+
+  try {
+    await rasterizePage(pdfPath, pageNumber, prefix);
+    await preprocessImage(rawPng, cleanPng);
+    return await runTesseractOcr(cleanPng);
+  } finally {
+    await cleanupFile(rawPng);
+    await cleanupFile(cleanPng);
+  }
+}
+
 async function extractPdfData(pdfPath) {
-  return (await pdfExtract).extract(pdfPath, {});
+  const extractor = await getPdfExtractor();
+  return extractor.extract(pdfPath, {});
 }
 
 function extractPageDigitalText(page) {
@@ -89,21 +119,25 @@ function isPageScanned(digitalText) {
   return digitalText.length < MIN_DIGITAL_CHARS;
 }
 
-async function processPage(page, pageNumber) {
+async function processPage(page, pageNumber, pdfPath, jobId) {
   const pageStart = Date.now();
   const digitalText = extractPageDigitalText(page);
   const scanned = isPageScanned(digitalText);
 
+  const text = scanned
+    ? await ocrScannedPage(pdfPath, pageNumber, jobId)
+    : digitalText;
+
   return {
     pageNumber,
-    method: scanned ? "NEEDS_OCR" : "DIGITAL",
+    method: scanned ? "OCR" : "DIGITAL",
     timeMs: Date.now() - pageStart,
-    charCount: digitalText.length,
-    text: scanned ? "[Scanned page - OCR will run here in step 4]" : digitalText,
+    charCount: text.length,
+    text,
   };
 }
 
-async function processDocuments(pdfPath, maxPage) {
+async function processDocuments(pdfPath, maxPage, jobId) {
   const startTime = Date.now();
   const pdfData = await extractPdfData(pdfPath);
   const totalPages = pdfData.pages.length;
@@ -111,7 +145,12 @@ async function processDocuments(pdfPath, maxPage) {
   const pages = [];
 
   for (let i = 0; i < pagesToProcess; i++) {
-    const pageResult = await processPage(pdfData.pages[i], i + 1);
+    const pageResult = await processPage(
+      pdfData.pages[i],
+      i + 1,
+      pdfPath,
+      jobId
+    );
     pages.push(pageResult);
   }
 
@@ -132,9 +171,12 @@ async function handleUpload(req, res) {
   const maxPage = parseInt(rawMax, 10) || 5;
 
   try {
-    const extraction = await processDocuments(req.file.path, maxPage);
+    const extraction = await processDocuments(
+      req.file.path,
+      maxPage,
+      req.file.filename
+    );
     res.json({
-      message: "PDF received successfully",
       fileName: req.file.originalname,
       sizeKB: (req.file.size / 1024).toFixed(2),
       maxPage,
