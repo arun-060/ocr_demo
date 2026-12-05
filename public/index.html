@@ -26,6 +26,43 @@
             border-radius: 6px;
             margin-bottom: 1rem;
         }
+
+        .page-card {
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            padding: 1rem;
+            margin-bottom: 1rem;
+        }
+
+        .badge {
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 0.8rem;
+            font-weight: bold;
+        }
+
+        .DIGITAL {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .NEEDS_OCR {
+            background: #f8d7da;
+            color: #721c24;
+        }
+
+        .OCR {
+            background: #fff3cd;
+            color: #856404;
+        }
+
+        pre {
+            background: #f8f9fa;
+            padding: 0.75rem;
+            overflow-x: auto;
+            max-height: 250px;
+            white-space: pre-wrap;
+        }
     </style>
 </head>
 
@@ -47,12 +84,13 @@
     <script>
         const form = document.getElementById('uploadForm');
         const statusEl = document.getElementById('status');
+        const resultsEl = document.getElementById('results');
 
         async function uploadPdf(file, maxPages) {
             const formData = new FormData();
             formData.append('pdf', file);
 
-            const response = await fetch(`/upload?maxPages=${maxPages}`, {
+            const response = await fetch(`/upload?maxPages=${encodeURIComponent(maxPages)}`, {
                 method: 'POST',
                 body: formData
             });
@@ -62,16 +100,36 @@
             return data;
         }
 
+        function escapeHtml(text) {
+            return String(text ?? '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function renderResult(data) {
+            statusEl.innerHTML = `<strong>Done:</strong> ${escapeHtml(data.fileName)} — ` +
+                `Processed ${data.processedPages}/${data.totalPages} pages in ${(data.totalTimeMs / 1000).toFixed(2)}s`;
+
+            resultsEl.innerHTML = data.pages.map(p =>
+                `<div class="page-card">
+                <div>
+                    <strong>Page ${p.pageNumber}</strong>
+                    <span class="badge ${p.method}">${p.method}</span>
+                    <span>(${p.timeMs} ms | ${p.charCount} chars)</span>
+                </div>
+                <pre>${escapeHtml(p.text)}</pre>
+            </div>`).join('');
+        }
+
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
             const file = document.getElementById('pdfFile').files[0];
             const maxPages = document.getElementById('maxPages').value;
 
-            statusEl.textContent = 'Uploading...';
+            statusEl.textContent = 'Extracting text...';
+            resultsEl.innerHTML = '';
 
             try {
                 const data = await uploadPdf(file, maxPages);
-                statusEl.textContent = `${data.message}: ${data.fileName} (${data.sizeKB} KB) | Max pages: ${data.maxPages}`;
+                renderResult(data);
             } catch (err) {
                 statusEl.textContent = `Error: ${err.message}`;
             }
